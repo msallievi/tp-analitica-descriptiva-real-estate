@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import flipping as fl
-from src.config import MARGEN_MINIMO_PCT, PROCESSED_DIR, UMBRAL_GAP
+from src.config import MARGEN_MINIMO_PCT, UMBRAL_GAP
 
 
 def aviso(**kw):
@@ -121,10 +121,10 @@ def test_al_precio_ofertado_se_cumplen_todas_las_condiciones(supuestos, per_cons
     assert valor == pytest.approx(0, abs=1e-6)
 
 
-def test_ranking_exportado_cumple_la_regla_al_precio_ofertado():
+def test_ranking_exportado_cumple_la_regla_al_precio_ofertado(flipping_modelo):
     """Ninguna unidad que no se descarta queda con ROI conservador negativo
     o gap bajo el umbral al precio máximo de oferta (por ejemplo, el aviso 550445)."""
-    r = pd.read_csv(PROCESSED_DIR / "flipping_modelo_economico.csv")
+    r = flipping_modelo
     ok = r["Decision"] != "Descartar"
     assert (r.loc[ok, "ROI_Conservador_Oferta_pct"] >= -1e-6).all()
     assert (r.loc[ok, "ROI_Base_Oferta_pct"] >= MARGEN_MINIMO_PCT - 1e-6).all()

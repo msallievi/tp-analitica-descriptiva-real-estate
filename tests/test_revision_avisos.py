@@ -12,7 +12,6 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import revision_avisos as rv
-from src.config import DATA_DIR, PROCESSED_DIR
 
 
 def aviso(**kw):
@@ -55,10 +54,9 @@ def test_ubicacion_inconsistente():
     assert list(flag) == [True, False]
 
 
-def test_ranking_exportado_sin_excluidos():
+def test_ranking_exportado_sin_excluidos(ranking_visitas, revision_manual):
     """Ningún aviso excluido en la revisión manual queda en el ranking de visitas."""
-    rank = pd.read_csv(PROCESSED_DIR / "ranking_visitas.csv")
-    manual = pd.read_csv(DATA_DIR / "validation" / "revision_lista_visitas.csv")
+    rank, manual = ranking_visitas, revision_manual
     excluidos = set(manual.loc[manual["Decision_Manual"].eq("Excluir"), "ID"])
     assert excluidos and not excluidos & set(rank["ID"])
     assert rank["Ranking_Visita"].tolist() == list(range(1, len(rank) + 1))
