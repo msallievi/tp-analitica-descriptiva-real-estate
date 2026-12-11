@@ -5,6 +5,10 @@ Modelo explicativo del precio por m² (regresión hedónica) y su validación.
 - ajustar_hedonico: regresión de log(USD/m² homogeneizado) con errores robustos.
 - tabla_efectos: efecto porcentual de cada variable, con intervalo de confianza.
 - validar_fuera_de_muestra: holdout repetido contra el benchmark jerárquico.
+- grupos_duplicados / asignar_pliegues: particiones que mantienen juntos los
+  avisos duplicados (misma dirección, precio y ambientes).
+- marcar_extremos_entrenamiento: valores extremos con cortes estimados solo
+  con el conjunto de entrenamiento.
 - vif_por_termino / diagnostico_residuos: colinealidad y supuestos del modelo.
 
 El coeficiente de una variable indica la diferencia porcentual del USD/m²
@@ -16,6 +20,7 @@ import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
 from scipy import stats
+from scipy.special import boxcox as _boxcox
 
 CARACTERISTICAS = [
     "Pileta", "SUM", "Gimnasio", "Seguridad", "Laundry", "Parrilla", "Solarium",
@@ -34,11 +39,19 @@ FORMULA = (
 )
 
 
-def preparar_base_modelo(df):
-    """Avisos sin valores extremos ni ambientes dudosos, con las variables del modelo."""
+def preparar_base_modelo(df, excluir_extremos=True):
+    """
+    Avisos sin ambientes dudosos, con las variables del modelo.
+
+    Con `excluir_extremos=True` (comportamiento original) también se descartan
+    los avisos con `Flag_Extremo`, que se calculó sobre toda la base. Para una
+    validación sin fuga de información conviene pasar `False` y marcar los
+    extremos dentro de cada pliegue con `marcar_extremos_entrenamiento`.
+    """
+    extremo = df["Flag_Extremo"].fillna(False).astype(bool) if excluir_extremos else False
     d = df[
-        (~df["Flag_Extremo"])
-        & (~df["Flag_Ambientes_Dudoso"])
+        (~extremo)
+        & (~df["Flag_Ambientes_Dudoso"].fillna(False).astype(bool))
         & df["USD_m2_Homogeneizado"].notna()
         & df["Barrio_Oficial"].notna()
     ].copy()
@@ -89,19 +102,113 @@ def _mape(pred, real):
     return err.mean(), err.median()
 
 
-def validar_fuera_de_muestra(d, semillas=(1, 2, 3, 4, 5), prop_prueba=0.2):
+# PARTICIONES SIN FUGA DE INFORMACIÓN
+
+# Variables y regla con las que la notebook 02 define `Flag_Extremo`
+# (Box-Cox + Tukey con 3 rangos intercuartílicos).
+VARS_EXTREMOS = ["Precio_m2_Total", "Precio_Valor", "Superficie_Total_m2"]
+IQR_EXTREMO = 3
+
+
+def grupos_duplicados(d):
+    """
+    Identificador de grupo por aviso: los avisos con la misma dirección, precio
+    y ambientes (el criterio de `src.revision_avisos.posibles_duplicados`)
+    comparten grupo; el resto queda en un grupo propio.
+
+    Si un mismo departamento publicado dos veces cae uno en entrenamiento y el
+    otro en prueba, el modelo "ya vio" la respuesta y el error fuera de muestra
+    queda subestimado. Agrupar evita esa fuga.
+    """
+    direccion = d["Direccion"].fillna("").astype(str).str.lower().str.strip()
+    clave = direccion + "|" + d["Precio_Valor"].astype(str) + "|" + d["Ambientes"].astype(str)
+    # Sin dirección no se puede afirmar que sea duplicado: grupo propio
+    propia = "_fila_" + pd.Series(range(len(d)), index=d.index).astype(str)
+    clave = clave.where(d["Direccion"].notna(), propia)
+    return pd.Series(pd.factorize(clave)[0], index=d.index, name="Grupo_Duplicado")
+
+
+def asignar_pliegues(d, k=5, semilla=7, grupos=None):
+    """
+    Pliegue (0..k-1) de cada fila de `d`. Sin `grupos`, reparte las filas al
+    azar como antes; con `grupos`, reparte los grupos, de modo que todas las
+    filas de un grupo caen en el mismo pliegue.
+    """
+    rng = np.random.RandomState(semilla)
+    if grupos is None:
+        return pd.Series(rng.permutation(len(d)) % k, index=d.index)
+    grupos = pd.Series(grupos, index=d.index)
+    unicos = grupos.unique()
+    pliegue_grupo = pd.Series(rng.permutation(len(unicos)) % k, index=rng.permutation(unicos))
+    return grupos.map(pliegue_grupo).astype(int)
+
+
+def marcar_extremos_entrenamiento(entrenamiento, prueba, variables=VARS_EXTREMOS, k_iqr=IQR_EXTREMO):
+    """
+    Marca valores extremos con la misma regla que `Flag_Extremo` (Box-Cox y
+    Tukey con `k_iqr` rangos intercuartílicos), pero estimando el lambda de
+    Box-Cox y los cortes **solo con `entrenamiento`** y aplicándolos después a
+    ambos conjuntos. Así, los avisos de prueba no influyen en qué se considera
+    extremo.
+
+    Devuelve (flag_entrenamiento, flag_prueba), dos Series booleanas.
+    """
+    flag_e = pd.Series(False, index=entrenamiento.index)
+    flag_p = pd.Series(False, index=prueba.index)
+    for var in variables:
+        x_e = entrenamiento[var]
+        validos = x_e.gt(0)
+        _, lam = stats.boxcox(x_e[validos])
+        t_e = pd.Series(_boxcox(x_e.where(validos), lam), index=x_e.index)
+        q1, q3 = t_e.quantile([0.25, 0.75])
+        bajo, alto = q1 - k_iqr * (q3 - q1), q3 + k_iqr * (q3 - q1)
+        x_p = prueba[var]
+        t_p = pd.Series(_boxcox(x_p.where(x_p.gt(0)), lam), index=x_p.index)
+        flag_e |= t_e.lt(bajo) | t_e.gt(alto)
+        flag_p |= t_p.lt(bajo) | t_p.gt(alto)
+    return flag_e, flag_p
+
+
+def _particion(d, prueba_mask, extremos_en_entrenamiento):
+    """Separa entrenamiento y prueba; opcionalmente saca del ajuste los extremos del entrenamiento."""
+    train, test = d[~prueba_mask], d[prueba_mask].copy()
+    if extremos_en_entrenamiento:
+        ext_e, ext_p = marcar_extremos_entrenamiento(train, test)
+        train = train[~ext_e]
+        test["Extremo_Entrenamiento"] = ext_p
+    test = test[test["Barrio_Oficial"].isin(train["Barrio_Oficial"].unique())]
+    return train, test
+
+
+def validar_fuera_de_muestra(d, semillas=(1, 2, 3, 4, 5), prop_prueba=0.2,
+                             agrupar_duplicados=False, extremos_en_entrenamiento=False):
     """
     Holdout repetido: ajusta el modelo con el (1 - prop_prueba) de los avisos y
     lo compara, en el resto, con el benchmark jerárquico (`Benchmark_USD_m2`).
     Devuelve MAPE y MdAPE de ambos por semilla, sobre los mismos avisos.
+
+    - `agrupar_duplicados`: los avisos duplicados (`grupos_duplicados`) van
+      todos a entrenamiento o todos a prueba.
+    - `extremos_en_entrenamiento`: pasar `d` sin filtrar extremos
+      (`preparar_base_modelo(df, excluir_extremos=False)`); los extremos se
+      marcan con cortes del entrenamiento, se sacan del ajuste y, en prueba,
+      se excluyen de las métricas (equivale a no tasar un aviso atípico).
     """
+    grupos = grupos_duplicados(d) if agrupar_duplicados else None
     filas = []
     for semilla in semillas:
-        rng = np.random.RandomState(semilla)
-        orden = rng.permutation(len(d))
-        corte = int((1 - prop_prueba) * len(d))
-        train, test = d.iloc[orden[:corte]], d.iloc[orden[corte:]]
-        test = test[test["Barrio_Oficial"].isin(train["Barrio_Oficial"].unique())]
+        if grupos is None:
+            rng = np.random.RandomState(semilla)
+            orden = rng.permutation(len(d))
+            corte = int((1 - prop_prueba) * len(d))
+            prueba_mask = pd.Series(False, index=d.index)
+            prueba_mask.iloc[orden[corte:]] = True
+        else:
+            prueba_mask = asignar_pliegues(d, k=int(round(1 / prop_prueba)), semilla=semilla,
+                                           grupos=grupos).eq(0)
+        train, test = _particion(d, prueba_mask, extremos_en_entrenamiento)
+        if extremos_en_entrenamiento:
+            test = test[~test["Extremo_Entrenamiento"]]
         test = test.dropna(subset=["Benchmark_USD_m2"])
         modelo = smf.ols(FORMULA, data=train).fit()
         pred = np.exp(modelo.predict(test)) * np.exp(modelo.scale / 2)
@@ -237,7 +344,7 @@ def diagnostico_residuos(resid, ajustados, exog):
 
 # BENCHMARK AJUSTADO POR CARACTERÍSTICAS (predicción fuera de muestra)
 
-def prediccion_cruzada(d, k=5, semilla=7):
+def prediccion_cruzada(d, k=5, semilla=7, agrupar_duplicados=False, extremos_en_entrenamiento=False):
     """
     Predicción fuera de muestra (validación cruzada de `k` pliegues) del USD/m²
     esperado de cada aviso con la regresión hedónica.
@@ -249,15 +356,28 @@ def prediccion_cruzada(d, k=5, semilla=7):
     - Pred_USD_m2_Propio: USD/m² esperado dado el estado actual del aviso.
     - Pred_USD_m2_Reciclado: USD/m² esperado si el aviso estuviera reciclado
       (`Estado` = Reciclada_refaccionada, `Reciclado_Parcial` = 0).
+    - Pliegue (y Grupo_Duplicado si `agrupar_duplicados`).
+    - Extremo_Entrenamiento, si `extremos_en_entrenamiento`: el aviso es
+      extremo según los cortes del entrenamiento de su pliegue. Se predice
+      igual, pero conviene leer su brecha con cautela.
     Los avisos de barrios ausentes en el conjunto de ajuste quedan en NaN.
+
+    Con los valores por defecto reproduce exactamente la versión original.
     """
     d = d.copy()
-    pliegue = np.random.RandomState(semilla).permutation(len(d)) % k
+    grupos = grupos_duplicados(d) if agrupar_duplicados else None
+    pliegue = asignar_pliegues(d, k=k, semilla=semilla, grupos=grupos)
+    d["Pliegue"] = pliegue
+    if grupos is not None:
+        d["Grupo_Duplicado"] = grupos
     d["Pred_USD_m2_Propio"] = np.nan
     d["Pred_USD_m2_Reciclado"] = np.nan
+    if extremos_en_entrenamiento:
+        d["Extremo_Entrenamiento"] = False
     for i in range(k):
-        entrenamiento, prueba = d[pliegue != i], d[pliegue == i]
-        prueba = prueba[prueba["Barrio_Oficial"].isin(entrenamiento["Barrio_Oficial"].unique())]
+        entrenamiento, prueba = _particion(d, pliegue.eq(i), extremos_en_entrenamiento)
+        if extremos_en_entrenamiento:
+            d.loc[prueba.index, "Extremo_Entrenamiento"] = prueba["Extremo_Entrenamiento"]
         modelo = smf.ols(FORMULA, data=entrenamiento).fit()
         correccion = np.exp(modelo.scale / 2)   # de la media del log a la media del nivel
         d.loc[prueba.index, "Pred_USD_m2_Propio"] = np.exp(modelo.predict(prueba)) * correccion
