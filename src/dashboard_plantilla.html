@@ -115,7 +115,7 @@ a{color:var(--s1)}
   <section class="card" aria-labelledby="t-tabla">
     <h2 id="t-tabla">Avisos con mayor descuento respecto del benchmark ajustado</h2>
     <p class="n" id="tabla-n"></p>
-    <p class="n">Revisión: pasá el cursor sobre "Verificar" o "Excluida" para ver el motivo. El estado de publicación y los links son los de la fecha de extracción.</p>
+    <p class="n">Revisión: pasá el cursor sobre "Verificar" o "Excluida" para ver el motivo. El estado de publicación y los links son los de la fecha de extracción; "Copia" abre la copia local del aviso, que sigue disponible aunque RE/MAX lo haya dado de baja.</p>
     <div class="tabla-wrap"><table id="tabla"><thead></thead><tbody></tbody></table></div>
     <p style="margin:10px 0 0"><button id="mas" type="button">Mostrar más</button></p>
   </section>
@@ -320,6 +320,18 @@ function estado(){
   });
 }
 
+// Link al aviso: copia local (no depende de que RE/MAX mantenga el aviso) y original
+function urlDe(l){ const u=l==null?null:(l.startsWith("https://")?l:META.base+l); return typeof u==="string"&&u.startsWith("https://")?u:null; }
+function celdaAviso(r){
+  const td=el("td","t");
+  const local=(typeof r.ficha==="string" && /^avisos\/\d+\.html$/.test(r.ficha))?r.ficha:null;
+  if(local){ const a=el("a",null,"Copia"); a.href=local; a.target="_blank"; a.title="Copia local del aviso tal como se extrajo"; td.appendChild(a); }
+  const u=urlDe(r.link);
+  if(u){ if(local) td.appendChild(document.createTextNode(" · ")); const a=el("a",null,local?"Original":"Ver"); a.href=u; a.target="_blank"; a.rel="noopener noreferrer"; a.title="Aviso en RE/MAX (puede estar dado de baja)"; td.appendChild(a); }
+  if(!local && !u) td.textContent="–";
+  return td;
+}
+
 // Tabla
 function tabla(){
   const cand=filas.filter(r=>r.ghed!=null).sort((a,b)=>b.ghed-a.ghed);
@@ -331,9 +343,7 @@ function tabla(){
   for(const r of cand.slice(0,mostrar)){
     const f=el("tr"); const celdas=[r.barrio,r.amb,fmtN(r.sup),fmtN(r.precio),fmtN(r.usdm2),fmtN(r.bm),fmtP(r.gbm),fmtP(r.ghed),CAT_TXT[r.cat]||"Sin clasificar",r.pub,r.rev];
     celdas.forEach((c,i)=>{ const td=el("td",(i===0||i>=8)?"t":null,c); if(i===10&&r.revm) td.title=r.revm; f.appendChild(td); });
-    const td=el("td"); const url=r.link==null?null:(r.link.startsWith("https://")?r.link:META.base+r.link);
-    if(typeof url==="string" && url.startsWith("https://")){ const a=el("a",null,"Ver"); a.href=url; a.target="_blank"; a.rel="noopener noreferrer"; td.appendChild(a);} else td.textContent="–";
-    f.appendChild(td); tb.appendChild(f);
+    f.appendChild(celdaAviso(r)); tb.appendChild(f);
   }
   document.getElementById("mas").style.display = cand.length>mostrar ? "" : "none";
 }
@@ -342,7 +352,7 @@ document.getElementById("mas").addEventListener("click",()=>{ mostrar+=15; tabla
 // Flipping (unidades que necesitan obra; responde a los filtros de barrio y ambientes)
 const FR=[]; for(let i=0;i<FLIP.n;i++){ const o={}; for(const c of FLIP.cols) o[c]=FLIP.data[c][i]; FR.push(o); }
 let flipMostrar=10;
-function urlDe(l){ const u=l==null?null:(l.startsWith("https://")?l:META.base+l); return typeof u==="string"&&u.startsWith("https://")?u:null; }
+
 function flipping(){
   const fs=FR.filter(r=>(!F.barrio||r.barrio===F.barrio)&&(!F.amb||r.amb===F.amb)).sort((a,b)=>a.desc-b.desc);
   const fuera=F.est&&F.est!=="Necesita_obra" || F.cat&&F.cat!=="Necesita_obra";
@@ -368,8 +378,7 @@ function flipping(){
     const celdas=[r.barrio,r.amb,fmtN(r.sup),r.nivel,"USD "+fmtN(r.precio),r.pmax>0?"USD "+fmtN(r.pmax):"No cierra",
       r.desc==null?"–":r.desc.toFixed(1).replace(".",",")+" %",fmtP(r.roib),fmtP(r.roio),r.dec+(r.alertas>0?` (${r.alertas} alerta${r.alertas>1?"s":""})`:""),r.pub];
     celdas.forEach((c,i)=>f.appendChild(el("td",(i===0||i===3||i>=9)?"t":null,c)));
-    const td=el("td"), u=urlDe(r.link); if(u){ const a=el("a",null,"Ver"); a.href=u; a.target="_blank"; a.rel="noopener noreferrer"; td.appendChild(a);} else td.textContent="–";
-    f.appendChild(td); tb.appendChild(f);
+    f.appendChild(celdaAviso(r)); tb.appendChild(f);
   }
   document.getElementById("flip-mas").style.display=fs.length>flipMostrar?"":"none";
 }

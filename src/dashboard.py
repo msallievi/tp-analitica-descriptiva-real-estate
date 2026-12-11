@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.archivo_avisos import INDICE as INDICE_AVISOS
 from src.config import (BASE_FEATURES, DESCUENTO_NEGOCIABLE_PCT, MARGEN_MINIMO_PCT,
                         PROCESSED_DIR, RAIZ, UMBRAL_GAP)
 
@@ -29,11 +30,19 @@ PREFIJO_LINK = "https://www.remax.com.ar/listings/"
 ESTADOS_PUBLICACION = {"active": "Activo", "reserved": "Reservado", "negotiation": "En negociación"}
 
 
+def _leer(base):
+    """Acepta una ruta a un CSV o un DataFrame ya cargado (los tests reutilizan las bases)."""
+    return base if isinstance(base, pd.DataFrame) else pd.read_csv(base)
+
+
 def preparar_datos(features=BASE_FEATURES, oportunidades=PROCESSED_DIR / "oportunidades_benchmark_ajustado.csv",
                    ranking=PROCESSED_DIR / "ranking_visitas.csv"):
-    """Une las bases y devuelve el DataFrame con las columnas que usa el dashboard."""
-    feat = pd.read_csv(features)
-    opor = pd.read_csv(oportunidades)
+    """
+    Une las bases y devuelve el DataFrame con las columnas que usa el dashboard.
+    Cada argumento puede ser una ruta o un DataFrame.
+    """
+    feat = _leer(features)
+    opor = _leer(oportunidades)
     d = opor.merge(
         feat[["ID", "Link", "Latitud", "Longitud", "Precio_Valor", "Superficie_Homogeneizada_m2",
               "Ambientes_Grupo", "Flag_Coordenadas_Invalidas", "Clasificacion_Oportunidad",
@@ -47,7 +56,7 @@ def preparar_datos(features=BASE_FEATURES, oportunidades=PROCESSED_DIR / "oportu
     # Baratas con indicadores de posible error de carga (no son candidatas de mayor confianza)
     d["Verif"] = d["Clasificacion_Oportunidad"].eq("Barata_requiere_verificacion")
     # Candidatas de mayor confianza: las del ranking de visitas revisado (notebook 09)
-    visitas = pd.read_csv(ranking)
+    visitas = _leer(ranking)
     d["Confianza"] = d["ID"].isin(visitas["ID"])
     automaticas = d["Categoria_Doble"].eq("Confirmada_por_ambos") & d["Clasificacion_Oportunidad"].eq("Barata")
     motivo = d["ID"].map(visitas.set_index("ID")["Motivo_Revision"])
@@ -67,7 +76,22 @@ def preparar_datos(features=BASE_FEATURES, oportunidades=PROCESSED_DIR / "oportu
 
 def preparar_flipping(flipping=PROCESSED_DIR / "flipping_modelo_economico.csv"):
     """Unidades que necesitan obra con su resultado económico (notebook 07)."""
-    return pd.read_csv(flipping)
+    return _leer(flipping).copy()
+
+
+def fichas_locales(indice=INDICE_AVISOS):
+    """
+    {ID: ruta de la copia local} de los avisos archivados con
+    `python -m src.archivo_avisos` (vacío si todavía no se generaron).
+    """
+    if isinstance(indice, pd.DataFrame):
+        idx = indice
+    elif Path(indice).exists():
+        idx = pd.read_csv(indice, usecols=["ID", "Ficha"])
+    else:
+        return {}
+    idx = idx.dropna(subset=["Ficha"])
+    return dict(zip(idx["ID"].astype(int), idx["Ficha"]))
 
 
 def _lista(serie, decimales=None):
@@ -77,7 +101,8 @@ def _lista(serie, decimales=None):
     return [None if pd.isna(x) else (x.item() if hasattr(x, "item") else x) for x in serie]
 
 
-def construir_json(d):
+def construir_json(d, fichas=None):
+    fichas = fichas_locales() if fichas is None else fichas
     link = d["Link"].map(lambda u: u[len(PREFIJO_LINK):] if isinstance(u, str) and u.startswith(PREFIJO_LINK) else u)
     columnas = {
         "barrio": _lista(d["Barrio_Oficial"]),
@@ -98,6 +123,7 @@ def construir_json(d):
         "rev": _lista(d["Revision"]),
         "revm": _lista(d["Motivo_Revision"]),
         "pub": _lista(d["Publicacion"]),
+        "ficha": _lista(d["ID"].map(fichas)),
     }
     return {"n": len(d), "cols": list(columnas), "data": columnas}
 
@@ -106,7 +132,8 @@ def _link_corto(serie):
     return serie.map(lambda u: u[len(PREFIJO_LINK):] if isinstance(u, str) and u.startswith(PREFIJO_LINK) else u)
 
 
-def construir_json_flipping(f):
+def construir_json_flipping(f, fichas=None):
+    fichas = fichas_locales() if fichas is None else fichas
     columnas = {
         "barrio": _lista(f["Barrio_Oficial"]),
         "amb": _lista(f["Ambientes_Grupo"].astype(str)),
@@ -123,6 +150,7 @@ def construir_json_flipping(f):
         "pub": _lista(f["Estado_Publicacion"].map(ESTADOS_PUBLICACION).fillna("Sin dato")),
         "alertas": _lista(f["Cantidad_Alertas"]),
         "link": _lista(_link_corto(f["Link"])),
+        "ficha": _lista(f["ID"].map(fichas)),
     }
     return {"n": len(f), "cols": list(columnas), "data": columnas}
 
@@ -141,7 +169,8 @@ def generar_dashboard(destino=DESTINO):
                 f"Brecha = % por debajo del precio esperado. Según el benchmark de comparables, barata = brecha de al menos {UMBRAL_GAP} % "
                 f"y USD/m² en el cuartil inferior de sus comparables; según el benchmark ajustado, brecha de al menos {UMBRAL_GAP} %. "
                 "Estado de publicación y links corresponden a la fecha de extracción: un aviso puede haberse vendido o dado de baja "
-                "después, y en ese caso el link lleva a la página principal de RE/MAX. "
+                "después, y en ese caso el link lleva a la página principal de RE/MAX. Para las candidatas a visitar y las unidades "
+                "de flipping, \"Copia\" abre una copia local del aviso tal como se extrajo (src/archivo_avisos.py). "
                 "El benchmark ajustado controla antigüedad y características publicadas, pero no el estado del edificio, "
                 "el piso ni las terminaciones: sirve para priorizar y contrastar, no para tasar. "
                 f"Flipping: {len(f)} unidades que necesitan obra, con costos de obra, transacción, tenencia y costo de oportunidad "

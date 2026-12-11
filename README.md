@@ -24,6 +24,7 @@ Trabajo Práctico Integrador **Analítica Descriptiva**
 | Cómo reproducir el análisis | [Reproducción](#reproducción), [Estructura del repositorio](#estructura-del-repositorio) |
 | Limitaciones y próximos pasos | [Limitaciones](#limitaciones), [Próximos pasos](#próximos-pasos) |
 | Seguimiento de la devolución anterior | [Seguimiento de las observaciones](#seguimiento-de-las-observaciones-de-la-devolución-anterior) |
+| Mejoras posteriores a la entrega | [Continuación](#continuación-después-de-la-entrega) |
  
  
 ## Descripción del proyecto
@@ -346,6 +347,7 @@ de servicios del barrio no se incorporaron y quedan como próximos pasos.
 │   │   ├── flipping_ranking_priorizado.csv      # las 428 ordenadas por descuento requerido (notebook 07)
 │   │   └── ranking_visitas.csv                  # 237 candidatas de mayor confianza, revisadas (notebook 09)
 │   ├── external/                                # límites de barrios de BA Data (se descargan al ejecutar el notebook 03)
+│   ├── avisos_html/                             # índice del archivo de avisos y, con --descargar, los HTML originales
 │   ├── validation/                              # doble lectura manual del estado (notebook 06) y revisión de la lista de visitas (notebook 09)
 │   ├── supuestos_flipping.csv                   # supuestos de costos por componente y escenario, con fuente
 │   ├── excepciones_manuales.csv                 # correcciones puntuales documentadas
@@ -359,8 +361,10 @@ de servicios del barrio no se incorporaron y quedan como próximos pasos.
 │   ├── modelos.py                               # regresión hedónica, diagnóstico (VIF, residuos) y benchmark ajustado
 │   ├── flipping.py                              # costos, ROI, precio máximo de oferta y regla de decisión
 │   ├── revision_avisos.py                       # señales de avisos no comparables (lista de visitas)
+│   ├── archivo_avisos.py                        # copias locales de los avisos del dashboard (y descarga opcional de los originales)
 │   └── dashboard.py, dashboard_plantilla.html   # generan dashboard/index.html
 ├── dashboard/index.html                         # dashboard interactivo (se abre en el navegador)
+├── dashboard/avisos/                            # copia local de cada aviso enlazado desde el dashboard
 ├── tests/                                       # python -m pytest tests/
 └── reports/
     ├── hallazgos_negocio.md                     # hallazgos que cambian el rumbo del negocio
@@ -594,7 +598,8 @@ El tablero es un único archivo HTML autocontenido, **`dashboard/index.html`**, 
 se abre con doble clic en cualquier navegador, sin instalar nada ni conectarse a
 internet. Se regenera, después de volver a correr los notebooks 07 y 11, con
 `python -m src.dashboard` desde la raíz (`src/dashboard.py` une los datos y los
-inserta en `src/dashboard_plantilla.html`).
+inserta en `src/dashboard_plantilla.html`). Las copias locales de los avisos se
+regeneran antes con `python -m src.archivo_avisos`.
  
 | Decisión del fondo | Vista |
 | --- | --- |
@@ -609,7 +614,9 @@ los datos: brecha ≥ 25 % y cuartil inferior de los comparables para el benchma
 jerárquico, y brecha ≥ 25 % para el ajustado (`tests/test_dashboard.py` lo
 verifica). El estado de publicación y los links son los de la fecha de
 extracción: si un aviso se vendió o se dio de baja, RE/MAX redirige a su página
-principal. Las fuentes son
+principal. Por eso, para las candidatas y las unidades de flipping, el link
+"Copia" abre una copia local del aviso (`dashboard/avisos/`), que no depende de
+RE/MAX. Las fuentes son
 `remax_deptos_features.csv` (notebook 03), `oportunidades_benchmark_ajustado.csv`
 (notebook 11), `ranking_visitas.csv` (notebook 09) y `flipping_modelo_economico.csv`
 (notebook 07); sus cifras coinciden con las de las notebooks 07 y 09 (por ejemplo, 237 candidatas y 0
@@ -632,6 +639,19 @@ verifica. Capturas en `reports/dashboard/`.
 | Aclarar la diferencia entre 17,4 % y 17,5 puntos en H1 | Resuelta | Los −17,4 % y −0,04 % son las medianas de cada grupo; los 17,5 puntos son la diferencia de medianas de la prueba (435 avisos con obra contra 3.010 en buen estado o reciclados, ambos con benchmark), por eso no coincide exactamente con la resta. | [Principales hallazgos](#principales-hallazgos-del-análisis-exploratorio); [Estado de las hipótesis](#estado-de-las-hipótesis); notebook 08 |
 
 
+## Continuación después de la entrega
+
+Mejoras sugeridas por el docente para usar el repositorio como portfolio. No
+cambian ninguna cifra reportada: los archivos de `data/processed/` y las
+conclusiones son los mismos de la entrega.
+
+| Sugerencia | Qué se hizo | Resultado | Dónde se verifica |
+| --- | --- | --- | --- |
+| Agrupar los avisos duplicados en la validación cruzada y marcar los extremos solo con entrenamiento | `prediccion_cruzada` y `validar_fuera_de_muestra` aceptan `agrupar_duplicados` (los avisos con la misma dirección, precio y ambientes caen en el mismo pliegue) y `extremos_en_entrenamiento` (Box-Cox y cortes de Tukey estimados solo con el entrenamiento de cada pliegue). Por defecto reproducen exactamente la versión original. | 85 grupos de duplicados (177 avisos) y 3 extremos. Con ambas correcciones el MAPE del benchmark ajustado queda en 15,3 % (antes 15,3 %) y el MdAPE en 11,7 % (antes 11,6 %): la mejora frente al benchmark jerárquico no se debía a fuga de información. | `src/modelos.py`; notebook 11, sección 1.1; `tests/test_umbral_y_p25.py` |
+| Fortalecer los tests | Cada CSV se lee una sola vez por sesión (`tests/conftest.py`). Se reemplazaron dos tests que comparaban un archivo consigo mismo por cruces contra las bases de origen y contra el HTML publicado del dashboard. Se agregaron tests del borde del umbral de 25 % (24,99 % no es barata, 25 % sí), de la condición del P25 (igual al P25 cuenta, por encima no), y se recalculan el benchmark, el P25 y el PER conservador desde `remax_deptos_features.csv`. | 57 tests (antes 28). Se verificó que fallan si el umbral pasa de `≥` a `>` o si el P25 se reemplaza por la mediana. | `tests/` |
+| Persistir los HTML de los avisos | `src/archivo_avisos.py` genera una copia local de cada aviso que muestra el tablero (237 candidatas y 428 unidades de flipping) en `dashboard/avisos/`, con los datos extraídos. El tablero muestra "Copia" además del link original. Con `--descargar` guarda también el HTML y el JSON originales de RE/MAX comprimidos, con su huella SHA-256, y busca en Internet Archive los que ya se dieron de baja. | 665 copias locales, que se publican junto con el dashboard. | `src/archivo_avisos.py`; `data/avisos_html/indice.csv`; `tests/test_archivo_avisos.py` |
+
+
 ## Limitaciones
  
 - **Una sola fuente y una única captura.** Los avisos provienen de RE/MAX y son una foto a la fecha de corte: no representan a todo el mercado y no se observa la permanencia ni la evolución del precio.
@@ -651,11 +671,10 @@ usarlo de forma recurrente harían falta:
 | Tema | Qué haría falta |
 | --- | --- |
 | Fuente | Correr el pipeline sobre avisos de particulares (Zonaprop, MercadoLibre) y comparar la proporción de baratas con la de RE/MAX |
-| Capturas sucesivas | Ejecutar el extractor de forma periódica, con fecha de extracción, para medir permanencia y actualizar el estado de publicación; guardar el HTML de cada aviso para que el tablero no dependa de links que se dan de baja |
+| Capturas sucesivas | Ejecutar el extractor de forma periódica, con fecha de extracción, para medir permanencia y actualizar el estado de publicación (las copias locales de los avisos ya están resueltas; ver [Continuación](#continuación-después-de-la-entrega)) |
 | Costos de obra | Reemplazar los supuestos con fuente secundaria por cotizaciones propias por nivel de obra, actualizadas con el ICC |
 | Ubicación | Corregir en la limpieza las coordenadas de los 11 avisos cuyo barrio declarado es incompatible con su ubicación y recalcular los benchmarks |
 | Variables de ubicación | Incorporar la distancia al subte, al tren, a espacios verdes, a escuelas y a hospitales (datos de BA Data) como variables del modelo de precio |
 | Revisión de la lista | Extender la lectura manual más allá de los primeros 42 puestos y confirmar los 29 avisos marcados para verificar |
 | Validación del estado | Que un tercer integrante adjudique los 17 desacuerdos de la doble lectura (hoy los adjudicó uno de los dos evaluadores) |
 | Brecha de cierre | Incorporar estadísticas de escrituras para medir la diferencia entre precio publicado y de cierre |
-| Validación cruzada | Agrupar los avisos duplicados en un mismo pliegue y marcar los extremos solo con los datos de entrenamiento |
